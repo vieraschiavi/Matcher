@@ -463,6 +463,10 @@ aparece — a propósito, no hay modo simulado. Sección 6.
 `matcher2026` estuvo publicada en la pantalla de entrada y en el repositorio
 público. Cambiá `MATCHER_DEMO_CLAVE`.
 
+Las cuentas de `MATCHER_CUENTAS_DUENIO` que todavía la tengan la pierden solas en
+el próximo arranque: pasan a `MATCHER_DEMO_CLAVE` y, si no la pusiste, quedan
+bloqueadas hasta que la pongas y reinicies.
+
 ---
 
 ## 9. Checklist antes de cobrarle a alguien de verdad

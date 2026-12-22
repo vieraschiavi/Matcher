@@ -29,6 +29,10 @@ env:
   # `tests/test_ci.py` no deja que vuelva.
   VITE_API_URL: ${{ github.event.inputs.api_url || 'https://matcher-sable.vercel.app' }}
 
+# Estos trabajos sólo leen el código: el token no necesita poder escribir.
+permissions:
+  contents: read
+
 jobs:
   android:
     name: APK y AAB
@@ -45,6 +49,9 @@ jobs:
           distribution: temurin
           java-version: "21"
       - uses: android-actions/setup-android@v3
+        with:
+          # Por defecto pide también `tools`, que Google sacó del repositorio del SDK.
+          packages: platform-tools
 
       - name: Compilar el frontend
         run: npm run build:web

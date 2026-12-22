@@ -29,6 +29,7 @@
 const path = require("path");
 const { app, BrowserWindow, Menu, shell, dialog } = require("electron");
 const servidorLocal = require("./servidor-local");
+const { esPaginaDeLaApp } = require("./navegacion");
 
 // EDICIÓN OWNER: el .exe trae su propio backend y lo levanta al abrir.
 //
@@ -106,7 +107,10 @@ function crearVentana() {
     return { action: "deny" };
   });
   ventana.webContents.on("will-navigate", (evento, url) => {
-    if (!url.startsWith("file://")) {
+    // Sólo la propia app. `file://` a secas dejaba que un HTML ajeno soltado
+    // sobre la ventana se abriera acá, con el puente del preload y con el
+    // `localStorage` donde vive la sesión.
+    if (!esPaginaDeLaApp(url, INDEX)) {
       evento.preventDefault();
       afuera(url);
     }

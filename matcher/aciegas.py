@@ -74,7 +74,7 @@ def crear(almacen, perfil: Perfil):
             )
 
     universo = [p for p in almacen.todos() if p.id != perfil.id]
-    vistos = almacen.vistos_por(perfil.id)
+    vistos = almacen.vistos_por(perfil.id) | almacen.descartado_por(perfil.id)
     con_match = {m["con"]["id"] for m in almacen.matches_de(perfil.id)}
 
     # reciproco=True a propósito: acá más que en ningún lado — la gracia es

@@ -33,8 +33,11 @@ POR QUÉ ES SEGURO, Y QUÉ LO HACE SEGURO
 
 from __future__ import annotations
 
+import logging
 import os
 from datetime import datetime, timedelta
+
+from . import seguridad
 
 # Cuánto dura el Gold del dueño antes de renovarse solo al volver a entrar. No
 # es "para siempre" para que una cuenta que se saca de la lista deje de tener
@@ -42,6 +45,12 @@ from datetime import datetime, timedelta
 DIAS = 365
 
 PLAN = "gold"
+
+# La contraseña con la que se siembran las cuentas de demo. Está publicada en
+# el README: sirve para la demo y para nada más.
+CLAVE_PUBLICA = "matcher2026"
+# No es un hash: ninguna contraseña verifica contra esto.
+BLOQUEADA = "bloqueada-hasta-tener-MATCHER_DEMO_CLAVE"
 
 
 def emails() -> set[str]:
@@ -51,6 +60,49 @@ def emails() -> set[str]:
 
 def es_duenio(email: str) -> bool:
     return bool(email) and email.strip().lower() in emails()
+
+
+def cerrar_clave_publica(almacen) -> list[str]:
+    """Le saca la contraseña publicada a las cuentas que son del dueño.
+
+    Las dos cuentas de la demo son, por email, las mismas que la guía manda
+    poner en `MATCHER_CUENTAS_DUENIO`. Sin esto, quien lee el README entra al
+    panel —emails de los clientes, cobros, pedidos— con `matcher2026`. Y
+    cambiar `MATCHER_DEMO_CLAVE` después no alcanzaba: la siembra no toca las
+    cuentas que ya existen.
+
+    La clave nueva es `MATCHER_DEMO_CLAVE`. Si no está (o es la publicada) la
+    cuenta queda bloqueada hasta el arranque en que esté: preferible que el
+    dueño tenga que poner la variable a que entre cualquiera. Se cierran
+    también las sesiones abiertas con la vieja.
+    """
+    nueva = os.getenv("MATCHER_DEMO_CLAVE", "")
+    if nueva == CLAVE_PUBLICA or len(nueva) < 8:
+        nueva = ""
+    cerradas = []
+    for email in sorted(emails()):
+        fila = almacen.con.execute(
+            "SELECT id, clave_hash FROM perfiles WHERE email = ?", (email,)
+        ).fetchone()
+        if not fila:
+            continue
+        bloqueada = fila["clave_hash"] == BLOQUEADA
+        if bloqueada and not nueva:
+            continue
+        if bloqueada or seguridad.verificar(CLAVE_PUBLICA, fila["clave_hash"]):
+            almacen.con.execute(
+                "UPDATE perfiles SET clave_hash = ? WHERE id = ?",
+                (seguridad.hashear(nueva) if nueva else BLOQUEADA, fila["id"]),
+            )
+            almacen.cerrar_sesiones(fila["id"])
+            almacen.con.commit()
+            cerradas.append(email)
+    if cerradas and not nueva:
+        logging.getLogger("matcher").warning(
+            "la cuenta de dueño tenía la contraseña publicada de la demo y quedó "
+            "bloqueada; poné MATCHER_DEMO_CLAVE y reiniciá"
+        )
+    return cerradas
 
 
 def aplicar(almacen, perfil) -> bool:

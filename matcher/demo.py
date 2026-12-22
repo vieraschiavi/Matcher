@@ -23,13 +23,14 @@ from datetime import date, datetime, timedelta
 
 from . import fotos, geo, medios
 from .almacen import Almacen
+from .duenio import CLAVE_PUBLICA
 from .modelos import INTENCIONES, Perfil, Preferencias
 
 SEMILLA = 20260814
 
 # La clave de las cuentas demo. Se puede pisar con MATCHER_DEMO_CLAVE; el
 # default está documentado en el README porque es una demo, no un secreto.
-CLAVE_DEMO = os.getenv("MATCHER_DEMO_CLAVE", "matcher2026")
+CLAVE_DEMO = os.getenv("MATCHER_DEMO_CLAVE", CLAVE_PUBLICA)
 
 CUENTAS_DEMO = ("vieraschiavi@gmail.com", "arcortito@gmail.com")
 

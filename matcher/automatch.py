@@ -38,7 +38,7 @@ def sugerencias(
     con alguien a quien pasaste es la peor experiencia posible.
     """
     universo = [p for p in almacen.todos() if p.id != perfil.id]
-    vistos = almacen.vistos_por(perfil.id)
+    vistos = almacen.vistos_por(perfil.id) | almacen.descartado_por(perfil.id)
     ya_match = {m["con"]["id"] for m in almacen.matches_de(perfil.id)}
     elegibles = [
         o

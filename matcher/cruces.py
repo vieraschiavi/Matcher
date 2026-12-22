@@ -80,6 +80,7 @@ def de(almacen, perfil, limite: int = 50, hoy: date | None = None) -> list[dict]
         from . import scoring
 
         comp, desglose = scoring.compatibilidad(perfil, otro)
+        punto = geo.punto_de_clave(fila["cerca_de"] or "")
         salida.append(
             otro.a_dict()
             | {
@@ -91,13 +92,13 @@ def de(almacen, perfil, limite: int = 50, hoy: date | None = None) -> list[dict]
                 # Dónde se cruzaron, redondeado a la celda de mapa. Nunca la
                 # celda de 250 m con la que se detectó: esa es más precisa de
                 # lo que hace falta mostrar.
-                "cerca_de": fila["cerca_de"],
+                "cerca_de": geo.clave_celda(*punto, geo.PRECISION_MAPA_M) if punto else "",
                 # La misma celda ya como coordenada, para poder pintarla en el
                 # mapa sin que el frontend tenga que saber cómo se arma la
                 # clave.
                 "punto": (
                     dict(zip(("lat", "lon"), punto, strict=True))
-                    if (punto := geo.punto_de_clave(fila["cerca_de"] or ""))
+                    if punto
                     else None
                 ),
             }

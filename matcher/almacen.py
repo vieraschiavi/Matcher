@@ -626,9 +626,17 @@ class Almacen:
 
     def por_token(self, token: str) -> Perfil | None:
         fila = self.con.execute(
-            "SELECT usuario_id FROM sesiones WHERE token = ?", (token,)
+            "SELECT usuario_id, creado FROM sesiones WHERE token = ?", (token,)
         ).fetchone()
         if fila:
+            # La fila también vence. Sólo vencía la firma, y como la fila se
+            # mira primero, en una base con disco un token robado servía para
+            # siempre.
+            vida = timedelta(seconds=seguridad.VIDA_SESION_SEG)
+            if _dt(fila["creado"]) < datetime.utcnow() - vida:
+                self.con.execute("DELETE FROM sesiones WHERE token = ?", (token,))
+                self.con.commit()
+                return None
             return self.perfil(fila["usuario_id"])
 
         # La sesión no está en ESTA base. Puede ser porque se cerró, o porque
@@ -666,6 +674,15 @@ class Almacen:
         if seguridad.leer_sesion(token):
             self._revocar(token)
         self.con.commit()
+
+    def cerrar_sesiones(self, usuario_id: str) -> None:
+        """Todas las de esa cuenta, en todos los aparatos. El commit lo hace
+        quien llama: borrar la cuenta tiene que ser todo o nada."""
+        for fila in self.con.execute(
+            "SELECT token FROM sesiones WHERE usuario_id = ?", (usuario_id,)
+        ).fetchall():
+            self._revocar(fila["token"])
+        self.con.execute("DELETE FROM sesiones WHERE usuario_id = ?", (usuario_id,))
 
     def borrar_cuenta(self, perfil: Perfil) -> None:
         """Borra la cuenta de verdad, sin romper el chat del otro lado.
@@ -716,11 +733,7 @@ class Almacen:
             (perfil.id, perfil.id),
         )
         # 2. Sesiones: se cierran todas, no sólo la actual.
-        for fila in self.con.execute(
-            "SELECT token FROM sesiones WHERE usuario_id = ?", (perfil.id,)
-        ).fetchall():
-            self._revocar(fila["token"])
-        self.con.execute("DELETE FROM sesiones WHERE usuario_id = ?", (perfil.id,))
+        self.cerrar_sesiones(perfil.id)
 
         # 3. El perfil se vacía. Se conserva la fila, no la persona.
         perfil.activo = False
@@ -735,6 +748,12 @@ class Almacen:
         perfil.ciudad = ""
         perfil.disponible_hasta = None
         perfil.verificado = False
+        # Lo sensible que quedaba escrito: nacimiento, postura política, y qué
+        # género busca. Son campos obligatorios, así que van a un valor neutro.
+        perfil.nacimiento = date(1900, 1, 1)
+        perfil.genero = "otro"
+        perfil.politica = "neutro"
+        perfil.preferencias = Preferencias()
 
         # 4. El email se libera. La lápida no es un email válido, así que nadie
         #    puede reclamarlo ni entrar con él.
@@ -819,6 +838,28 @@ class Almacen:
             "SELECT a_id FROM interacciones WHERE de_id = ?", (id_,)
         ).fetchall()
         return {f["a_id"] for f in filas}
+
+    def descartado_por(self, id_: str) -> set[str]:
+        """Quiénes descartaron, cortaron o reportaron a esta persona. La app no
+        puede volver a abrirles un chat con ella por su cuenta."""
+        filas = self.con.execute(
+            "SELECT de_id FROM interacciones WHERE a_id = ? AND tipo IN ('pass','corte')",
+            (id_,),
+        ).fetchall()
+        return {f["de_id"] for f in filas}
+
+    def _cortar(self, de_id: str, a_id: str) -> None:
+        """Deja asentado que `de_id` no quiere saber más de `a_id`. Pisa un
+        like previo: con el like en pie, al otro le alcanzaba con volver a
+        likear (o pedir match automático) para reabrir el chat.
+
+        Es 'corte' y no 'pass' para que no aparezca en la segunda vuelta: a
+        quien se reportó no se lo vuelve a ofrecer a la semana."""
+        self.con.execute(
+            "INSERT INTO interacciones (id, de_id, a_id, tipo, momento) VALUES (?,?,?,'corte',?) "
+            "ON CONFLICT(de_id, a_id) DO UPDATE SET tipo = 'corte', momento = excluded.momento",
+            (uuid.uuid4().hex[:16], de_id, a_id, datetime.utcnow().isoformat()),
+        )
 
     def deck(self, perfil: Perfil, limite: int = 20, *, ahora: datetime | None = None) -> dict:
         universo = [p for p in self.todos() if p.id != perfil.id]
@@ -950,7 +991,8 @@ class Almacen:
         if not planes.limites_de(perfil).rebobinar:
             raise SinCupo("Rebobinar es de Plus en adelante.", "rebobinar", "plus")
         fila = self.con.execute(
-            "SELECT id, a_id FROM interacciones WHERE de_id = ? ORDER BY momento DESC LIMIT 1",
+            "SELECT id, a_id FROM interacciones WHERE de_id = ? AND tipo <> 'corte' "
+            "ORDER BY momento DESC LIMIT 1",
             (perfil.id,),
         ).fetchone()
         if not fila:
@@ -1177,7 +1219,8 @@ class Almacen:
         ]
 
     def deshacer_match(self, match_id: str, de: Perfil) -> None:
-        self._match_de(match_id, de.id)
+        fila = self._match_de(match_id, de.id)
+        self._cortar(de.id, fila["b_id"] if fila["a_id"] == de.id else fila["a_id"])
         self.con.execute("DELETE FROM mensajes WHERE match_id = ?", (match_id,))
         # Si el match se deshace, la videollamada acordada se cae con él: un
         # link que sigue vivo después de que alguien cortó el contacto es
@@ -1190,18 +1233,20 @@ class Almacen:
     # Reportes y bloqueos
     # ------------------------------------------------------------------
     def reportar(self, de: Perfil, a_id: str, motivo: str, detalle: str = "") -> None:
-        """Reportar también descarta: nadie quiere volver a cruzarse con quien
-        acaba de reportar. El `INSERT OR IGNORE` cubre el caso de haber pasado
-        antes por ese perfil."""
+        """Reportar también descarta y CORTA el chat: nadie quiere volver a
+        cruzarse con quien acaba de reportar, y menos que le siga escribiendo.
+        Los mensajes no se borran: son la prueba de lo que se reportó."""
         self.con.execute(
             "INSERT INTO reportes (id, de_id, a_id, motivo, detalle, momento) VALUES (?,?,?,?,?,?)",
             (uuid.uuid4().hex[:16], de.id, a_id, motivo, detalle, datetime.utcnow().isoformat()),
         )
+        self._cortar(de.id, a_id)
+        par = sorted([de.id, a_id])
         self.con.execute(
-            "INSERT OR IGNORE INTO interacciones (id, de_id, a_id, tipo, momento) "
-            "VALUES (?,?,?,'pass',?)",
-            (uuid.uuid4().hex[:16], de.id, a_id, datetime.utcnow().isoformat()),
+            "DELETE FROM videollamadas WHERE match_id IN "
+            "(SELECT id FROM matches WHERE a_id = ? AND b_id = ?)", par,
         )
+        self.con.execute("DELETE FROM matches WHERE a_id = ? AND b_id = ?", par)
         self.con.commit()
 
     # ------------------------------------------------------------------
