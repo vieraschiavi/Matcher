@@ -69,6 +69,14 @@ def _extension_valida(
     return limpio.endswith(formatos)
 
 
+def _peso(url: str, declarado: int | None) -> int:
+    """Lo que pesa de verdad. El `bytes` lo declara el cliente y es opcional:
+    creerle dejaba subir un data-URI de cualquier tamaño, que después viaja en
+    el deck de todos los demás. Base64 ocupa 4 caracteres cada 3 bytes."""
+    real = (len(url) - url.find(",") - 1) * 3 // 4 if url[:5].lower() == "data:" else len(url)
+    return max(real, declarado or 0)
+
+
 def agregar_foto(
     perfil: Perfil, url: str, *, bytes_: int | None = None, confiable: bool = False
 ) -> Media:
@@ -80,7 +88,7 @@ def agregar_foto(
         raise DatosInvalidos(f"ya tenés {MAX_FOTOS} fotos; borrá una para subir otra")
     if not _extension_valida(url, FORMATOS_FOTO, "foto", confiable):
         raise DatosInvalidos(f"formato de foto no soportado ({', '.join(FORMATOS_FOTO)})")
-    if bytes_ is not None and bytes_ > MAX_BYTES_FOTO:
+    if _peso(url, bytes_) > MAX_BYTES_FOTO:
         raise DatosInvalidos("la foto pesa más de 8 MB")
     media = Media(id=uuid.uuid4().hex[:12], tipo="foto", url=url, orden=len(perfil.fotos))
     perfil.fotos.append(media)
@@ -97,7 +105,7 @@ def agregar_video(
         raise DatosInvalidos(f"formato de video no soportado ({', '.join(FORMATOS_VIDEO)})")
     if segundos is not None and segundos > MAX_SEGUNDOS_VIDEO:
         raise DatosInvalidos(f"el video no puede pasar de {MAX_SEGUNDOS_VIDEO} segundos")
-    if bytes_ is not None and bytes_ > MAX_BYTES_VIDEO:
+    if _peso(url, bytes_) > MAX_BYTES_VIDEO:
         raise DatosInvalidos("el video pesa más de 40 MB")
     media = Media(
         id=uuid.uuid4().hex[:12],

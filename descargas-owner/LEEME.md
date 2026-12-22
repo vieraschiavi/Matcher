@@ -50,7 +50,9 @@ El workflow la compila y crea la Release solo.
 2. Registrate con tu mail.
 3. Menú **Matcher → Cuenta de dueño (duenio.txt)…** — se abre un archivo de
    texto. Escribí ahí el mail con el que te registraste, guardá y **volvé a
-   abrir Matcher**.
+   abrir Matcher**. Si ese mail es el de una de las cuentas de prueba, su
+   contraseña publicada deja de servir: antes de abrir, poné una propia de 8 o
+   más caracteres con `setx MATCHER_DEMO_CLAVE "la-tuya"` en una consola de Windows.
 4. Esa cuenta queda en Gold y ve el **Panel** (facturación, cliente por cliente,
    pedidos de demo).
 

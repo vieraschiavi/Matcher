@@ -23,6 +23,10 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# Estos trabajos sólo leen el código: el token no necesita poder escribir.
+permissions:
+  contents: read
+
 jobs:
   motor:
     name: Linter y tests

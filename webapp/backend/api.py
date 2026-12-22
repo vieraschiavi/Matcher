@@ -15,6 +15,7 @@ import json
 import os
 from datetime import date
 from pathlib import Path
+from typing import Annotated
 
 from fastapi import Body, Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -98,6 +99,37 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# Tope del cuerpo de un pedido. El más grande legítimo es un video de 40 MB en
+# base64 (~54 MB). Sin tope, un solo POST de varios GB —a /api/login, sin
+# sesión— llena la memoria del servidor y lo tira para todos.
+MAX_CUERPO = 60 * 1024 * 1024
+
+
+class _TopeDeCuerpo:
+    """Corta la lectura apenas se pasa. Cuenta lo que llega y no lo que dice
+    `Content-Length`: un pedido por partes no lo trae."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        leido = 0
+
+        async def recibir():
+            nonlocal leido
+            mensaje = await receive()
+            leido += len(mensaje.get("body", b""))
+            if leido > MAX_CUERPO:
+                raise HTTPException(413, "el archivo es demasiado grande")
+            return mensaje
+
+        return await self.app(scope, recibir, send)
+
+
+app.add_middleware(_TopeDeCuerpo)
+
 _almacen: Almacen | None = None
 
 
@@ -125,6 +157,9 @@ def almacen() -> Almacen:
         _almacen = Almacen(RUTA_BD)
         if POBLAR_DEMO:
             demo.poblar(_almacen)
+        # Va aunque la demo esté apagada: las cuentas sembradas antes de
+        # apagarla siguen en el disco con la contraseña publicada en el repo.
+        duenio.cerrar_clave_publica(_almacen)
     return _almacen
 
 
@@ -183,38 +218,46 @@ async def _sin_cupo(_: Request, exc: SinCupo):
 # ---------------------------------------------------------------------------
 # Esquemas de entrada
 # ---------------------------------------------------------------------------
+# Topes de texto. El perfil viaja entero en el deck de los demás: una bio de
+# 50 MB no le pesa a quien la escribe sino a todos los que la reciben. Son
+# holgados respecto de los de la interfaz (bio 500) para no cortar a nadie.
+Corto = Annotated[str, Field(max_length=200)]
+Largo = Annotated[str, Field(max_length=2000)]
+Etiquetas = Annotated[list[Corto], Field(max_length=200)]
+
+
 class AltaPreferencias(BaseModel):
-    generos: list[str] = Field(default_factory=list)
+    generos: Etiquetas = Field(default_factory=list)
     busca: str | None = None  # legado: un cliente viejo puede seguir mandándolo
     edad_min: int = 18
     edad_max: int = 99
     altura_min_cm: int | None = None
     altura_max_cm: int | None = None
-    politicas: list[str] = Field(default_factory=list)
-    equipos: list[str] = Field(default_factory=list)
-    intenciones: list[str] = Field(default_factory=list)
+    politicas: Etiquetas = Field(default_factory=list)
+    equipos: Etiquetas = Field(default_factory=list)
+    intenciones: Etiquetas = Field(default_factory=list)
     solo_mi_pais: bool = False
     distancia_max_km: int | None = None
     solo_verificados: bool = False
-    intereses: list[str] = Field(default_factory=list)
+    intereses: Etiquetas = Field(default_factory=list)
 
 
 class Registro(BaseModel):
-    email: str
-    clave: str
-    nombre: str
+    email: Corto
+    clave: Largo
+    nombre: Corto
     nacimiento: str            # ISO YYYY-MM-DD
     genero: str
     altura_cm: int
     # País y ciudad son opcionales en el alta: el formulario ya no los
     # pregunta (el país se deduce del idioma del teléfono) y se completan
     # después desde "Mi perfil". Sin ciudad no hay radar, y la UI lo dice.
-    pais: str = ""
-    ciudad: str = ""
+    pais: Corto = ""
+    ciudad: Corto = ""
     politica: str = "neutro"
-    equipo: str = ""
-    bio: str = ""
-    intereses: list[str] = Field(default_factory=list)
+    equipo: Corto = ""
+    bio: Largo = ""
+    intereses: Etiquetas = Field(default_factory=list)
     preferencias: AltaPreferencias | None = None
 
 
@@ -243,26 +286,26 @@ class CompletarAlta(BaseModel):
     nacimiento: str            # ISO YYYY-MM-DD
     genero: str
     altura_cm: int
-    pais: str
-    ciudad: str
-    nombre: str | None = None
+    pais: Corto
+    ciudad: Corto
+    nombre: Corto | None = None
     politica: str = "neutro"
-    equipo: str = ""
-    bio: str = ""
-    intereses: list[str] = Field(default_factory=list)
+    equipo: Corto = ""
+    bio: Largo = ""
+    intereses: Etiquetas = Field(default_factory=list)
     preferencias: AltaPreferencias | None = None
 
 
 class CambioPerfil(BaseModel):
-    nombre: str | None = None
+    nombre: Corto | None = None
     altura_cm: int | None = None
-    pais: str | None = None
-    ciudad: str | None = None
+    pais: Corto | None = None
+    ciudad: Corto | None = None
     politica: str | None = None
-    equipo: str | None = None
-    bio: str | None = None
-    intereses: list[str] | None = None
-    intenciones: list[str] | None = None
+    equipo: Corto | None = None
+    bio: Largo | None = None
+    intereses: Etiquetas | None = None
+    intenciones: Etiquetas | None = None
     preferencias: AltaPreferencias | None = None
 
 
@@ -304,9 +347,9 @@ class Confirmacion(BaseModel):
 
 
 class AltaReporte(BaseModel):
-    a_id: str
-    motivo: str
-    detalle: str = ""
+    a_id: Corto
+    motivo: Corto
+    detalle: Largo = ""
 
 
 class Ubicacion(BaseModel):
@@ -374,10 +417,26 @@ def catalogo_planes():
 # ---------------------------------------------------------------------------
 # Cuenta
 # ---------------------------------------------------------------------------
+def _frenar_altas(request: Request) -> None:
+    """Tope por IP para lo que se puede mandar sin sesión y cuesta: crear una
+    cuenta (260.000 vueltas de PBKDF2, dos veces) y pedir una demo (un mail).
+    Va con llave propia para no gastarle los intentos de login a nadie."""
+    a = almacen()
+    llaves = freno.llaves("", f"alta:{freno.ip_de(request)}")
+    if (faltan := freno.espera(a, llaves)) > 0:
+        raise HTTPException(
+            429,
+            "demasiados pedidos seguidos; probá de nuevo en un rato",
+            headers={"Retry-After": str(faltan)},
+        )
+    freno.anotar_fallo(a, llaves)
+
+
 @app.post("/api/registro")
-def registro(datos: Registro):
+def registro(datos: Registro, request: Request):
     import uuid
 
+    _frenar_altas(request)
     try:
         nacimiento = date.fromisoformat(datos.nacimiento)
     except ValueError as e:
@@ -723,7 +782,13 @@ def actualizar_ubicacion(datos: Ubicacion, perfil: Perfil = Depends(usuario)):
     """
     if not (-90 <= datos.lat <= 90 and -180 <= datos.lon <= 180):
         raise DatosInvalidos("coordenadas fuera de rango")
-    return cruces.registrar_ping(almacen(), perfil, datos.lat, datos.lon)
+    r = cruces.registrar_ping(almacen(), perfil, datos.lat, datos.lon)
+    # Hacia afuera va CUÁNTOS cruces hubo, no con quién. El ping lo manda el
+    # cliente y se puede inventar: con el id en la respuesta, barrer la ciudad
+    # a pings falsos decía en qué cuadra estaba cada persona en la última media
+    # hora, pasara o no los filtros. Con quién te cruzaste se ve en
+    # /api/cruces, que sí filtra.
+    return {**r, "cruces_nuevos": [{"celda": c["celda"]} for c in r["cruces_nuevos"]]}
 
 
 @app.get("/api/radar")
@@ -980,6 +1045,7 @@ def pedir_demo(datos: PedidoDemo, request: Request):
     podría pedirla) pero no devuelve nada del producto — sólo confirma."""
     if datos.web.strip():
         return {"ok": True, "recibido": True}
+    _frenar_altas(request)
     r = solicitudes.crear(
         almacen(),
         datos.model_dump(),
@@ -1147,6 +1213,24 @@ async def webhook_dlocal(request: Request):
 # ---------------------------------------------------------------------------
 # Frontend compilado
 # ---------------------------------------------------------------------------
+def _archivo_publico(ruta: str) -> Path:
+    """El archivo del frontend que corresponde a `ruta`, o index.html.
+
+    Se resuelve y se exige que quede ADENTRO de `dist`. `ruta` llega ya
+    decodificada: con `/..%2f..%2fdatos%2fmatcher.db` —o `//etc/passwd`, que
+    para `Path` es absoluta— se bajaba cualquier archivo del servidor, la base
+    entera incluida, sin iniciar sesión.
+    """
+    base = DIST.resolve()
+    try:
+        archivo = (base / ruta).resolve()
+        if archivo.is_relative_to(base) and archivo.is_file():
+            return archivo
+    except (OSError, ValueError):  # nombre demasiado largo o con un byte nulo
+        pass
+    return base / "index.html"
+
+
 if DIST.is_dir():
     app.mount("/assets", StaticFiles(directory=DIST / "assets"), name="assets")
 
@@ -1157,10 +1241,7 @@ if DIST.is_dir():
     @app.get("/{ruta:path}")
     def spa(ruta: str):
         """HashRouter, así que todo lo que no sea /api cae en index.html."""
-        archivo = DIST / ruta
-        if archivo.is_file():
-            return FileResponse(archivo)
-        return FileResponse(DIST / "index.html")
+        return FileResponse(_archivo_publico(ruta))
 
 
 def main() -> None:  # pragma: no cover
