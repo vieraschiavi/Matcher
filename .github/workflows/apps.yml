@@ -49,6 +49,9 @@ jobs:
           distribution: temurin
           java-version: "21"
       - uses: android-actions/setup-android@v3
+        with:
+          # Por defecto pide también `tools`, que Google sacó del repositorio del SDK.
+          packages: platform-tools
 
       - name: Compilar el frontend
         run: npm run build:web
